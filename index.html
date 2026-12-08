@@ -239,12 +239,22 @@ function similarity(a,b){
 }
 
 /* ---------- TTS ---------- */
+function primeTTS(){ // iOS: must fire inside a user gesture to unlock speech
+  try{
+    const u=new SpeechSynthesisUtterance(' ');
+    u.volume=0;
+    speechSynthesis.cancel();
+    speechSynthesis.speak(u);
+  }catch(e){}
+}
 function speak(t){
   const u=new SpeechSynthesisUtterance(t);
   const v=voices[$('voice').value];
   if(v){u.voice=v;u.lang=v.lang;}
   u.rate=parseFloat($('rate').value);
+  u.volume=1;
   speechSynthesis.cancel();
+  speechSynthesis.resume(); // iOS sometimes auto-pauses
   speechSynthesis.speak(u);
 }
 function loadVoices(){
@@ -268,6 +278,7 @@ speechSynthesis.onvoiceschanged=loadVoices;loadVoices();
 /* ---------- Controls ---------- */
 toggleBtn.onclick=async()=>{
   if(running){stopRun();return;}
+  primeTTS(); // unlock audio within this tap (iOS)
   try{
     toggleBtn.disabled=true;
     await startCamera();
@@ -330,3 +341,4 @@ function hideErr(){errEl.style.display='none';}
 </script>
 </body>
 </html>
+
