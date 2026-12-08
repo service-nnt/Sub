@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Субтитры: чтение и озвучка с камеры</title>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<style>
+  :root{
+    --bg:#0b0d12; --panel:#151922; --panel2:#1d2330; --line:#2a3242;
+    --txt:#e8edf5; --muted:#8b97ab; --acc:#4f8cff; --acc2:#36d399; --danger:#ff5d6c;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%}
+  body{
+    background:var(--bg);color:var(--txt);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    display:flex;flex-direction:column;min-height:100%;
+  }
+  header{padding:12px 16px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px}
+  header h1{font-size:15px;margin:0;font-weight:600;flex:1}
+  .dot{width:9px;height:9px;border-radius:50%;background:var(--muted);flex:none}
+  .dot.on{background:var(--acc2);box-shadow:0 0 8px var(--acc2)}
+  .dot.work{background:var(--acc);animation:pulse 1s infinite}
+  @keyframes pulse{50%{opacity:.3}}
+
+  .stage{position:relative;background:#000;flex:none;overflow:hidden}
+  #video{width:100%;display:block;max-height:46vh;object-fit:contain;background:#000}
+  #roi{position:absolute;border:2px dashed var(--acc);background:rgba(79,140,255,.08);
+    left:5%;top:70%;width:90%;height:22%;touch-action:none}
+  #roi .grip{position:absolute;right:-9px;bottom:-9px;width:22px;height:22px;background:var(--acc);
+    border-radius:50%;border:2px solid #fff}
+  .hint{position:absolute;top:8px;left:8px;background:rgba(0,0,0,.55);padding:3px 8px;border-radius:6px;
+    font-size:11px;color:#cdd7e6}
+
+  .readout{padding:14px 16px;min-height:64px;border-bottom:1px solid var(--line);background:var(--panel)}
+  .readout .lbl{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px}
+  #text{font-size:19px;line-height:1.35;margin-top:6px;word-wrap:break-word;min-height:26px}
+
+  .controls{padding:14px 16px;display:flex;flex-direction:column;gap:14px;flex:1}
+  .btns{display:flex;gap:10px}
+  button{font:inherit;border:none;border-radius:12px;padding:14px;font-weight:600;cursor:pointer;flex:1}
+  #toggle{background:var(--acc);color:#fff;font-size:16px}
+  #toggle.stop{background:var(--danger)}
+  .mini{background:var(--panel2);color:var(--txt);border:1px solid var(--line);flex:none;padding:14px 16px}
+
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .field{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+  .field label{display:block;font-size:11px;color:var(--muted);margin-bottom:6px;text-transform:uppercase;letter-spacing:.5px}
+  select,input[type=range]{width:100%}
+  select{background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:9px;font:inherit}
+  .rowv{display:flex;align-items:center;gap:8px}
+  .rowv output{font-variant-numeric:tabular-nums;color:var(--acc);font-weight:600;min-width:42px;text-align:right}
+  input[type=range]{accent-color:var(--acc)}
+  .toggle-row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+  .switch{position:relative;width:46px;height:26px;flex:none}
+  .switch input{display:none}
+  .slider{position:absolute;inset:0;background:var(--line);border-radius:20px;transition:.2s}
+  .slider:before{content:"";position:absolute;width:20px;height:20px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.2s}
+  .switch input:checked+.slider{background:var(--acc2)}
+  .switch input:checked+.slider:before{transform:translateX(20px)}
+  .note{font-size:12px;color:var(--muted);line-height:1.45}
+  canvas{display:none}
+  .err{color:var(--danger);font-size:13px;padding:0 16px 12px}
+</style>
+</head>
+<body>
+<header>
+  <span class="dot" id="dot"></span>
+  <h1>Чтение субтитров с камеры</h1>
+</header>
+
+<div class="stage">
+  <video id="video" playsinline muted></video>
+  <div id="roi"><div class="grip"></div></div>
+  <div class="hint">Наведите рамку на субтитры · тяните уголок</div>
+</div>
+
+<div class="readout">
+  <div class="lbl">Распознано</div>
+  <div id="text">—</div>
+</div>
+
+<div id="err" class="err" style="display:none"></div>
+
+<div class="controls">
+  <div class="btns">
+    <button id="toggle">▶ Старт</button>
+    <button id="flip" class="mini">⟳</button>
+  </div>
+
+  <div class="grid">
+    <div class="field">
+      <label>Язык текста</label>
+      <select id="ocrLang">
+        <option value="rus">Русский</option>
+        <option value="eng">English</option>
+        <option value="ukr">Українська</option>
+        <option value="rus+eng">Рус + Eng</option>
+        <option value="deu">Deutsch</option>
+        <option value="fra">Français</option>
+        <option value="spa">Español</option>
+      </select>
+    </div>
+    <div class="field">
+      <label>Голос озвучки</label>
+      <select id="voice"></select>
+    </div>
+  </div>
+
+  <div class="field">
+    <label>Интервал проверки кадра</label>
+    <div class="rowv">
+      <input type="range" id="interval" min="400" max="3000" step="100" value="1200">
+      <output id="intervalV">1.2 с</output>
+    </div>
+  </div>
+
+  <div class="field">
+    <label>Скорость речи</label>
+    <div class="rowv">
+      <input type="range" id="rate" min="0.6" max="1.8" step="0.1" value="1">
+      <output id="rateV">1.0×</output>
+    </div>
+  </div>
+
+  <div class="field">
+    <div class="toggle-row">
+      <span>Озвучивать вслух</span>
+      <label class="switch"><input type="checkbox" id="speak" checked><span class="slider"></span></label>
+    </div>
+  </div>
+
+  <p class="note">Наведите рамку только на строку субтитров. Повторяющийся текст не читается дважды. Для экрана/ТВ держите телефон ровно. Языки загружаются при первом старте — нужен интернет.</p>
+</div>
+
+<canvas id="canvas"></canvas>
+
+<script>
+const $ = id => document.getElementById(id);
+const video=$('video'), canvas=$('canvas'), ctx=canvas.getContext('2d');
+const roi=$('roi'), dot=$('dot'), textEl=$('text'), errEl=$('err');
+const toggleBtn=$('toggle'), flipBtn=$('flip');
+
+let stream=null, worker=null, running=false, busy=false, timer=null;
+let facing='environment', lastSpoken='', loadedLang='';
+let voices=[];
+
+/* ---------- Camera ---------- */
+async function startCamera(){
+  stop();
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({
+      video:{facingMode:{ideal:facing},width:{ideal:1280},height:{ideal:720}},audio:false
+    });
+    video.srcObject=stream;
+    await video.play();
+    hideErr();
+  }catch(e){
+    showErr('Нет доступа к камере: '+e.message);
+    throw e;
+  }
+}
+function stop(){
+  if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;}
+}
+
+/* ---------- OCR worker ---------- */
+async function ensureWorker(lang){
+  if(worker && loadedLang===lang) return;
+  if(worker){await worker.terminate();worker=null;}
+  setDot('work');
+  textEl.textContent='Загрузка языка…';
+  worker=await Tesseract.createWorker(lang,1,{
+    workerPath:'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js',
+    corePath:'https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1/'
+  }).catch(async()=>{
+    return await Tesseract.createWorker(lang,1); // default CDN fallback
+  });
+  loadedLang=lang;
+  textEl.textContent='—';
+}
+
+/* ---------- Crop ROI from video ---------- */
+function grabROI(){
+  const vw=video.videoWidth, vh=video.videoHeight;
+  if(!vw||!vh) return null;
+  // ROI is positioned relative to the displayed video box (object-fit:contain)
+  const stageRect=video.getBoundingClientRect();
+  const scale=Math.min(stageRect.width/vw, stageRect.height/vh);
+  const dispW=vw*scale, dispH=vh*scale;
+  const offX=(stageRect.width-dispW)/2, offY=(stageRect.height-dispH)/2;
+  const r=roi.getBoundingClientRect();
+  let x=(r.left-stageRect.left-offX)/scale;
+  let y=(r.top-stageRect.top-offY)/scale;
+  let w=r.width/scale, h=r.height/scale;
+  x=Math.max(0,x);y=Math.max(0,y);
+  w=Math.min(w,vw-x);h=Math.min(h,vh-y);
+  if(w<10||h<10) return null;
+  const up=2; // upscale for better OCR
+  canvas.width=w*up;canvas.height=h*up;
+  ctx.drawImage(video,x,y,w,h,0,0,canvas.width,canvas.height);
+  return canvas;
+}
+
+/* ---------- Main loop ---------- */
+async function tick(){
+  if(!running||busy) return;
+  busy=true;
+  try{
+    const c=grabROI();
+    if(c){
+      const {data}=await worker.recognize(c);
+      const t=clean(data.text);
+      if(t){
+        textEl.textContent=t;
+        if(isNew(t)){
+          lastSpoken=t;
+          if($('speak').checked) speak(t);
+        }
+      }
+    }
+  }catch(e){/* ignore frame errors */}
+  busy=false;
+}
+function clean(s){
+  return (s||'').replace(/\s+/g,' ').replace(/[|¦]/g,'').trim();
+}
+function isNew(t){
+  if(!lastSpoken) return true;
+  if(t===lastSpoken) return false;
+  return similarity(t,lastSpoken)<0.8; // ignore near-duplicates/flicker
+}
+function similarity(a,b){
+  const sa=new Set(a.toLowerCase().split(' '));
+  const sb=new Set(b.toLowerCase().split(' '));
+  let inter=0;sa.forEach(w=>{if(sb.has(w))inter++;});
+  return inter/Math.max(sa.size,sb.size,1);
+}
+
+/* ---------- TTS ---------- */
+function speak(t){
+  const u=new SpeechSynthesisUtterance(t);
+  const v=voices[$('voice').value];
+  if(v){u.voice=v;u.lang=v.lang;}
+  u.rate=parseFloat($('rate').value);
+  speechSynthesis.cancel();
+  speechSynthesis.speak(u);
+}
+function loadVoices(){
+  voices=speechSynthesis.getVoices();
+  const sel=$('voice');sel.innerHTML='';
+  const pref=['ru','uk','en'];
+  voices.map((v,i)=>({v,i}))
+    .sort((a,b)=>{
+      const pa=pref.findIndex(p=>a.v.lang.startsWith(p));
+      const pb=pref.findIndex(p=>b.v.lang.startsWith(p));
+      return (pa<0?9:pa)-(pb<0?9:pb);
+    })
+    .forEach(({v,i})=>{
+      const o=document.createElement('option');
+      o.value=i;o.textContent=`${v.name} (${v.lang})`;
+      sel.appendChild(o);
+    });
+}
+speechSynthesis.onvoiceschanged=loadVoices;loadVoices();
+
+/* ---------- Controls ---------- */
+toggleBtn.onclick=async()=>{
+  if(running){stopRun();return;}
+  try{
+    toggleBtn.disabled=true;
+    await startCamera();
+    await ensureWorker($('ocrLang').value);
+    running=true;
+    toggleBtn.textContent='■ Стоп';toggleBtn.classList.add('stop');
+    setDot('on');lastSpoken='';
+    loop();
+  }catch(e){}finally{toggleBtn.disabled=false;}
+};
+function loop(){
+  clearInterval(timer);
+  timer=setInterval(tick,parseInt($('interval').value));
+}
+function stopRun(){
+  running=false;clearInterval(timer);stop();
+  speechSynthesis.cancel();
+  toggleBtn.textContent='▶ Старт';toggleBtn.classList.remove('stop');
+  setDot('');
+}
+flipBtn.onclick=async()=>{
+  facing=facing==='environment'?'user':'environment';
+  if(running) await startCamera();
+};
+$('ocrLang').onchange=async()=>{ if(running){clearInterval(timer);await ensureWorker($('ocrLang').value);loop();} };
+$('interval').oninput=e=>{$('intervalV').textContent=(e.target.value/1000).toFixed(1)+' с';if(running)loop();};
+$('rate').oninput=e=>{$('rateV').textContent=parseFloat(e.target.value).toFixed(1)+'×';};
+function setDot(c){dot.className='dot'+(c?' '+c:'');}
+function showErr(m){errEl.textContent=m;errEl.style.display='block';}
+function hideErr(){errEl.style.display='none';}
+
+/* ---------- Draggable / resizable ROI ---------- */
+(function(){
+  let mode=null,sx,sy,sl,st,sw,sh;
+  const stage=()=>video.parentElement.getBoundingClientRect();
+  function start(e,resize){
+    e.preventDefault();
+    mode=resize?'resize':'move';
+    const p=pt(e);sx=p.x;sy=p.y;
+    sl=roi.offsetLeft;st=roi.offsetTop;sw=roi.offsetWidth;sh=roi.offsetHeight;
+    document.addEventListener('pointermove',move);
+    document.addEventListener('pointerup',end);
+  }
+  function move(e){
+    const p=pt(e),dx=p.x-sx,dy=p.y-sy,R=stage();
+    if(mode==='move'){
+      let l=Math.max(0,Math.min(sl+dx,R.width-sw));
+      let t=Math.max(0,Math.min(st+dy,R.height-sh));
+      roi.style.left=l+'px';roi.style.top=t+'px';roi.style.width=sw+'px';roi.style.height=sh+'px';
+    }else{
+      let w=Math.max(40,Math.min(sw+dx,R.width-sl));
+      let h=Math.max(24,Math.min(sh+dy,R.height-st));
+      roi.style.width=w+'px';roi.style.height=h+'px';
+    }
+  }
+  function end(){mode=null;document.removeEventListener('pointermove',move);document.removeEventListener('pointerup',end);}
+  function pt(e){return{x:e.clientX,y:e.clientY};}
+  roi.addEventListener('pointerdown',e=>{ if(e.target.classList.contains('grip'))start(e,true);else start(e,false); });
+})();
+</script>
+</body>
+</html>
